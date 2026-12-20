@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>穹尽驰光 | 主线剧情</title><link rel="stylesheet" href="style.css?v=6e937fd651"><link rel="stylesheet" href="story.css?v=7f31f7cf97"><link rel="stylesheet" href="language.css?v=185cd5cf87"><link rel="stylesheet" href="astral.css?v=de94c5f9a6">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>穹尽驰光 | 主线剧情</title><link rel="stylesheet" href="style.css?v=6e937fd651"><link rel="stylesheet" href="story.css?v=7f31f7cf97"><link rel="stylesheet" href="language.css?v=185cd5cf87"><link rel="stylesheet" href="astral.css?v=de94c5f9a6">
 <style id="drive-energy-style">
 /* Keep the race HUD anchored to the viewport, independent of lap text or speed. */
 body.play #hud.has-energy .bottom .progress {
@@ -215,6 +215,40 @@ body.mobile-drive.play #hud.story-energy ~ #mobile-controls .mobile-actions #mob
   }
 }
 </style>
+<script>
+// Older embedded WebKit builds support WebGL but lack these JS/HTML helpers.
+if(!Array.prototype.at)Object.defineProperty(Array.prototype,"at",{
+  configurable:true,writable:true,value:function(index){
+    const n=Math.trunc(Number(index)||0);
+    return this[n<0?this.length+n:n];
+  }
+});
+if(!Array.prototype.findLast)Object.defineProperty(Array.prototype,"findLast",{
+  configurable:true,writable:true,value:function(test,owner){
+    for(let i=this.length-1;i>=0;i--)if(test.call(owner,this[i],i,this))return this[i];
+  }
+});
+if(!document.createElement("dialog").showModal){
+  window.prepareRaceDialogs=()=>{
+    for(const dialog of document.querySelectorAll("dialog")){
+      if(dialog.showModal)continue;
+      dialog.showModal=()=>{dialog.hidden=false;dialog.open=true;dialog.setAttribute("open","")};
+      dialog.close=()=>{dialog.open=false;dialog.hidden=true;dialog.removeAttribute("open");dialog.dispatchEvent(new Event("close"))};
+      dialog.hidden=true;
+      dialog.addEventListener("submit",e=>{
+        if(e.target.getAttribute("method")==="dialog"){e.preventDefault();dialog.close()}
+      });
+    }
+  };
+  // Observe only the startup dialog while the parser builds the page.
+  const initLaunch=new MutationObserver(()=>{
+    if(!document.getElementById("app-launch"))return;
+    initLaunch.disconnect();window.prepareRaceDialogs();
+  });
+  initLaunch.observe(document.documentElement,{childList:true,subtree:true});
+  document.addEventListener("DOMContentLoaded",window.prepareRaceDialogs);
+}
+</script>
 </head>
 <body>
 <!-- App launch presentation -->
@@ -285,6 +319,123 @@ body.mobile-drive.play #hud.story-energy ~ #mobile-controls .mobile-actions #mob
 </script>
 <!-- End App launch presentation -->
 
+<style>
+#race-loader{position:fixed;z-index:2147483600;inset:0;display:grid;place-items:center;text-align:center;color:#ecf5ff;background:radial-gradient(ellipse at 47% 74%,#243957,#0d152f 49%,#050918);font:14px system-ui,sans-serif}
+#race-loader[hidden],#race-loader [hidden]{display:none!important}
+#race-loader>div{width:min(82vw,380px);max-height:94%;overflow:auto;padding:14px}
+#race-loader b{font-size:clamp(22px,5vmin,34px);letter-spacing:.16em}
+#race-loader p{color:#c2d9f8;line-height:1.6;overflow-wrap:anywhere}
+#race-loader progress{display:block;width:100%;accent-color:#8ee7ff;height:6px;margin:18px 0}
+#race-loader button{margin:5px;padding:11px 15px;border-radius:10px;font-size:14px;min-height:44px;color:white;border:1px solid #98c1ee;background:#213b5c}
+html.handheld #scene{touch-action:none}
+html.handheld body{overscroll-behavior:none;-webkit-text-size-adjust:100%}
+html.handheld button,html.handheld summary{touch-action:manipulation;-webkit-touch-callout:none}
+html.handheld #mobile-controls button{touch-action:none;-webkit-touch-callout:none;user-select:none;-webkit-user-select:none}
+html.handheld body.play{overflow:hidden}
+@supports(height:100dvh){
+  html.handheld body,html.handheld #menu.home-screen{min-height:100dvh}
+  html.handheld #scene{height:100dvh}
+}
+</style>
+<div id="race-loader" role="status" aria-live="polite">
+  <div><b>穹尽驰光</b><progress max="100" value="2"></progress><p>正在准备赛道…</p>
+    <div hidden><button type="button">重新加载</button><button type="button">低负载启动</button></div>
+  </div>
+</div>
+<script>
+window.raceDisplay=(()=>{
+  const box=document.getElementById('race-loader'), line=box.querySelector('p');
+  const bar=box.querySelector('progress'),buttons=box.querySelectorAll('button');
+  const small=matchMedia('(pointer:coarse)').matches || /iPhone|iPad|iPod|Android|Mobile/i.test(navigator.userAgent) ||
+    (navigator.maxTouchPoints>1 && (navigator.platform==='MacIntel'||Math.min(screen.width,screen.height)<=1024));
+  const url=new URL(location.href);
+  const flag='qjc-loading:'+location.pathname;
+  let interrupted=false;
+  try{interrupted=sessionStorage.getItem(flag)==='1'}catch{}
+  const requested=url.searchParams.get('compat');
+  const canvasOnly=requested==='2'||(interrupted&&requested==='1');
+  const safe=canvasOnly||requested==='1'||(small && interrupted);
+  const compact=small||safe;
+  if(small)document.documentElement.classList.add('handheld');
+  const english=!navigator.language.toLowerCase().startsWith('zh');
+  const text=(cn,en)=>english?en:cn;
+  const loading=text('正在准备赛道…','Preparing the track…');
+  const slow=text('资源加载较慢，可稍候或低负载启动。','Loading slowly. Wait or start in low-power mode.');
+  const failed=text('加载中断，请检查网络后重试。若在微信中打开，可改用系统浏览器。','Loading interrupted. Check your network or open in your system browser.');
+  const hardware=text('画面未能启动，请尝试低负载模式或系统浏览器。','Graphics unavailable. Try low-power mode or your system browser.');
+  let clock,started=false,initialized=false,stopped=false,lost=false;
+  const show=(message,actions)=>{
+    box.hidden=false;
+    line.textContent=message;
+    buttons[0].parentNode.hidden=!actions;
+  };
+  function retry(light){
+    try{sessionStorage.removeItem(flag)}catch{}
+    if(light)url.searchParams.set('compat',safe?'2':'1');else url.searchParams.delete('compat');
+    if(url.href===location.href)location.reload();else location.replace(url.href);
+  }
+  buttons[0].textContent=text('重新加载','Retry');
+  buttons[1].textContent=safe?text('基础画面启动','Basic graphics'):text('低负载启动','Low-power mode');
+  buttons[0].onclick=()=>retry(false);
+  buttons[1].onclick=()=>retry(true);
+  function watch(){
+    clearTimeout(clock);
+    clock=setTimeout(()=>show(slow,true),16000);
+  }
+  function fail(graphics){
+    stopped=true;clearTimeout(clock);
+    show(graphics?hardware:failed,true);
+  }
+  function ready(){
+    if(stopped||lost||initialized)return;
+    clearTimeout(clock);initialized=true;bar.value=100;box.hidden=true;
+    try{sessionStorage.removeItem(flag)}catch{}
+  }
+  function context(active){
+    if(stopped)return;
+    lost=!active;clearTimeout(clock);
+    if(active){
+      if(initialized)box.hidden=true;
+      else watch();
+    }else{
+      show(text('正在恢复画面…','Restoring graphics…'),false);
+      clock=setTimeout(()=>show(hardware,true),6000);
+    }
+  }
+  function load(){
+    const scripts=Array.from(document.querySelectorAll('script[data-race-src]'));
+    let complete=0;
+    const catchStartup=e=>{if(e.error||e.message)fail(true)};
+    window.addEventListener('error',catchStartup);
+    if(small){
+      try{sessionStorage.setItem(flag,'1')}catch{}
+      window.addEventListener('pagehide',()=>{try{sessionStorage.removeItem(flag)}catch{}});
+    }
+    scripts.forEach(tag=>{
+      const node=document.createElement('script');
+      node.async=false;
+      const src=tag.dataset.raceSrc;
+      node.src=compact&&tag.dataset.compact?tag.dataset.compact:src;
+      node.onerror=()=>fail(false);
+      node.onload=()=>{
+        if(stopped)return;
+        bar.value=4+Math.round(89*++complete/scripts.length);
+        show(loading+' '+Math.round(bar.value)+'%',false);watch();
+        if(complete!==scripts.length)return;
+        try{
+          started=true;
+          bootRace();
+        }catch(err){fail(true);console.error(err)}
+        window.removeEventListener('error',catchStartup);
+      };
+      document.head.appendChild(node);
+    });
+  }
+  show(loading,false);watch();
+  return {small,compact,safe,canvasOnly,load,fail,ready,context,
+    get blocked(){return !started||lost||stopped}};
+})();
+</script>
 <canvas id="scene" aria-label="3D 赛车赛道"></canvas>
 <header><strong>穹尽驰光</strong></header>
 <button id="sound" type="button" aria-label="游戏声音" aria-pressed="true">声音开</button>
@@ -530,26 +681,27 @@ body.mobile-drive.play #hud.story-energy ~ #mobile-controls .mobile-actions #mob
   <h2 class="achievement-category">排位荣光</h2>
   <div id="achievement-rank-list" class="achievement-grid"></div>
 </section>
-<script src="language.js?v=92bf7d5c77"></script>
-<script src="vendor/three.min.js"></script>
-<script src="surfaces.js?v=61b0eb5c08"></script>
-<script src="track-surface.js?v=2acf9831f1"></script>
-<script src="nature.js?v=04a00820f0"></script>
-<script src="abyss.js?v=b8c919c7a2"></script>
-<script src="industrial.js?v=051a258a70"></script>
-<script src="skyways.js?v=006780724c"></script>
-<script src="glass-probes.js?v=33ba00e0f9"></script>
-<script src="renderer.js?v=327b908589"></script>
-<script src="score.js?v=6bdd670972"></script>
-<script src="sound.js?v=30aa7cc32c"></script>
-<script src="game.js?v=32c0833e20"></script>
-<script src="passage.js?v=ea769588a7"></script>
-<script src="setpieces.js?v=87757e5352"></script>
-<script src="districts.js?v=3ce23882d3"></script>
-<script src="cinema.js?v=0a02517c25"></script>
-<script src="wild.js?v=f94494877a"></script>
-<script src="citadels.js?v=07d86aede0"></script>
+<script type="text/plain" data-race-src="language.js?v=92bf7d5c77"></script>
+<script type="text/plain" data-race-src="vendor/three.min.js?v=170c6789f4"></script>
+<script type="text/plain" data-race-src="surfaces.js?v=61b0eb5c08" data-compact="mobile/surfaces.js?v=3c1502484b"></script>
+<script type="text/plain" data-race-src="track-surface.js?v=2acf9831f1" data-compact="mobile/track-surface.js?v=eb5ec52766"></script>
+<script type="text/plain" data-race-src="nature.js?v=04a00820f0"></script>
+<script type="text/plain" data-race-src="abyss.js?v=b8c919c7a2"></script>
+<script type="text/plain" data-race-src="industrial.js?v=051a258a70"></script>
+<script type="text/plain" data-race-src="skyways.js?v=006780724c"></script>
+<script type="text/plain" data-race-src="glass-probes.js?v=33ba00e0f9" data-compact="mobile/glass-probes.js?v=a9a1d2057c"></script>
+<script type="text/plain" data-race-src="renderer.js?v=52a4da1804"></script>
+<script type="text/plain" data-race-src="score.js?v=6bdd670972"></script>
+<script type="text/plain" data-race-src="sound.js?v=30aa7cc32c"></script>
+<script type="text/plain" data-race-src="game.js?v=fceff806c4"></script>
+<script type="text/plain" data-race-src="passage.js?v=ea769588a7"></script>
+<script type="text/plain" data-race-src="setpieces.js?v=87757e5352"></script>
+<script type="text/plain" data-race-src="districts.js?v=3ce23882d3"></script>
+<script type="text/plain" data-race-src="cinema.js?v=0a02517c25"></script>
+<script type="text/plain" data-race-src="wild.js?v=f94494877a"></script>
+<script type="text/plain" data-race-src="citadels.js?v=07d86aede0"></script>
 
 <div id="chapter-two-caption" hidden><strong></strong><p></p><small></small></div>
-<script src="chapter-two.js?v=057f7025e5"></script>
+<script type="text/plain" data-race-src="chapter-two.js?v=057f7025e5"></script>
+<script>window.raceDisplay.load()</script>
 </body></html>

@@ -4,6 +4,17 @@ function createDepthRenderer() {
   const T=window.THREE;
   if(!T) throw new Error("Three.js 未加载");
   const renderer=new T.WebGLRenderer({alpha:true,antialias:false});
+  const compact=!!window.raceDisplay?.compact;
+  if(compact && renderer.debug){
+    renderer.debug.onShaderError=(gl,program,vertex,fragment)=>{
+      console.error(gl.getProgramInfoLog(program),gl.getShaderInfoLog(vertex),gl.getShaderInfoLog(fragment));
+      window.raceDisplay.fail(true);
+    };
+  }
+  const hdr=!window.raceDisplay?.safe && (renderer.capabilities.isWebGL2 ?
+    renderer.extensions.has("EXT_color_buffer_float") || renderer.extensions.has("EXT_color_buffer_half_float") :
+    renderer.extensions.has("EXT_color_buffer_half_float") && renderer.extensions.has("OES_texture_half_float_linear"));
+  const targetType=hdr ? T.HalfFloatType : T.UnsignedByteType;
   renderer.setClearColor(0,0);
   renderer.shadowMap.enabled=true;
   renderer.shadowMap.type=T.PCFSoftShadowMap;
@@ -19,7 +30,7 @@ function createDepthRenderer() {
   rim.position.set(.8,.44,-.9);
   scene.add(ambient,sun,rim,sun.target);
   sun.castShadow=true;
-  sun.shadow.mapSize.set(1536,1536);
+  sun.shadow.mapSize.setScalar(compact?768:1536);
   Object.assign(sun.shadow.camera,{left:-78,right:78,top:78,bottom:-78,near:2,far:295});
   sun.shadow.camera.updateProjectionMatrix();
   sun.shadow.normalBias=.115;
@@ -54,10 +65,17 @@ function createDepthRenderer() {
   const panorama=new T.CanvasTexture(studio);
   panorama.colorSpace=T.SRGBColorSpace;
   panorama.mapping=T.EquirectangularReflectionMapping;
-  const pmrem=new T.PMREMGenerator(renderer);
-  scene.environment=pmrem.fromEquirectangular(panorama).texture;
-  panorama.dispose();
-  pmrem.dispose();
+  // PMREM itself renders to half-float targets. Avoid it on unsupported GPUs.
+  function restoreStudio(){
+    const pmrem=new T.PMREMGenerator(renderer);
+    scene.environment=pmrem.fromEquirectangular(panorama).texture;
+    panorama.dispose();
+    pmrem.dispose();
+  }
+  if(hdr){
+    restoreStudio();
+    renderer.domElement.addEventListener("webglcontextrestored",restoreStudio);
+  }
 
   const vehicle=new T.Group();
   vehicle.matrixAutoUpdate=false;
@@ -885,15 +903,15 @@ function createDepthRenderer() {
     rainGeometry.setDrawRange(0,6*(d.low?1920:d.glazed?4896:rainCount));
   }
 
-  const frameTarget=new T.WebGLRenderTarget(1,1,{samples:0,type:T.HalfFloatType});
+  const frameTarget=new T.WebGLRenderTarget(1,1,{samples:0,type:targetType});
   const depthSupported=renderer.capabilities.isWebGL2 || renderer.extensions.has("WEBGL_depth_texture");
   if(depthSupported) frameTarget.depthTexture=new T.DepthTexture(1,1,T.UnsignedIntType);
   let vehicleTarget=null;
   const composite=new T.Scene();
   const screen=new T.OrthographicCamera(-1,1,1,-1,0,2);
   screen.position.z=1;
-  const bloomTarget=new T.WebGLRenderTarget(1,1,{type:T.HalfFloatType,depthBuffer:false});
-  const haloTarget=new T.WebGLRenderTarget(1,1,{type:T.HalfFloatType,depthBuffer:false});
+  const bloomTarget=new T.WebGLRenderTarget(1,1,{type:targetType,depthBuffer:false});
+  const haloTarget=new T.WebGLRenderTarget(1,1,{type:targetType,depthBuffer:false});
   const bloomScene=new T.Scene();
   const bloomMaterial=new T.ShaderMaterial({
     defines:depthSupported ? {CONTACT_SHADING:1} : {},
@@ -3185,6 +3203,19 @@ function createDepthRenderer() {
   }
   const sunDirection=new T.Vector3();
 
+  // Three replaces its resource caches on restore. Retire the previous
+  // geometry listeners before any course change resizes a dynamic batch.
+  renderer.domElement.addEventListener("webglcontextlost",()=>{
+    const released=new Set();
+    for(const root of [scene,composite,bloomScene])root.traverse(node=>{
+      if(node.geometry && !released.has(node.geometry)){
+        node.geometry.dispose();
+        released.add(node.geometry);
+      }
+      if(node.isInstancedMesh)node.dispose();
+    });
+    for(const target of [frameTarget,bloomTarget,haloTarget,mirrorTarget,vehicleTarget,sun.shadow.map])target?.dispose();
+  });
   return {
     tree(origin,right,up,back,span,tall,tint,lod,seed){
       const shrub=tall<4;
@@ -3199,6 +3230,7 @@ function createDepthRenderer() {
       leafColor.setRGB(.32+.78*r,.23+.85*g,.24+.72*b);
       mesh.setColorAt(mesh.count++,leafColor);
     },
+    surface:renderer.domElement,
     setSimpleGraphics(enabled) {
       if(renderer.shadowMap.enabled===!enabled) return;
       renderer.shadowMap.enabled=!enabled;
@@ -3495,7 +3527,7 @@ function createDepthRenderer() {
       post.uniforms.protectVehicle.value=protectVehicle;
       if(protectVehicle) {
         if(!vehicleTarget) {
-          vehicleTarget=new T.WebGLRenderTarget(pixelWidth,pixelHeight,{type:T.HalfFloatType});
+          vehicleTarget=new T.WebGLRenderTarget(pixelWidth,pixelHeight,{type:targetType});
           post.uniforms.vehicleFrame.value=vehicleTarget.texture;
           ambient.layers.enable(1);
           sun.layers.enable(1);

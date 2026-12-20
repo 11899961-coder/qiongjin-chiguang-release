@@ -8,9 +8,15 @@ const sound=typeof raceSound==="undefined" ? null : raceSound;
 const el = id => document.getElementById(id);
 const canvas = el("scene");
 const ctx = canvas.getContext("2d");
+const compactDevice=!!window.raceDisplay?.compact;
+const lowPowerBoot=!!window.raceDisplay?.safe;
+const mobileAssets=compactDevice?"mobile/":"";
 let depthRenderer;
 try {
-  if(typeof createDepthRenderer==="function") depthRenderer=createDepthRenderer();
+  if(typeof createDepthRenderer==="function" && !window.raceDisplay?.canvasOnly){
+    depthRenderer=createDepthRenderer();
+    if(depthRenderer.surface)trackGraphicsContext(depthRenderer.surface);
+  }
 } catch(error) {
   console.warn("WebGL renderer could not be initialized",error);
 }
@@ -835,16 +841,33 @@ function makeTrack(theme, index, targetLength, preserveRoute=false, short=false)
   return course;
 }
 
-const tracks = themes.map((theme,index)=>makeTrack(theme,index));
+// Loading all long and memory routes at once retains hundreds of thousands
+// of samples before the first frame. Keep the same course object once built.
+function courseTable(build) {
+  if(!compactDevice)return themes.map(build);
+  const table=new Array(themes.length);
+  themes.forEach((theme,index)=>Object.defineProperty(table,index,{
+    enumerable:true,configurable:true,
+    get(){
+      const value=build(theme,index);
+      Object.defineProperty(table,index,{value,enumerable:true,writable:true,configurable:true});
+      return value;
+    }
+  }));
+  return table;
+}
+const tracks=courseTable((theme,index)=>makeTrack(theme,index));
 const shortTracks=[];
 function mainlineTrack(index,useShort) {
   if(index>=11) return chapterTwo.course(index,useShort);
   if(!useShort || index===errorWorld) return tracks[index];
   return shortTracks[index] ??= makeTrack(themes[index],index,Math.round(tracks[index].length/2),false,true);
 }
-const memoryTracks=tracks.slice();
-memoryTracks[0]=makeTrack({...themes[0],route:[485,1,440,-1,480,1,510,-2,735]},0,8350,true);
-for(const index of [1,2,3,5,6,7]) memoryTracks[index]=makeTrack(themes[index],index,index===2 ? 7350 : undefined,true);
+const memoryTracks=courseTable((theme,index)=>{
+  if(index===0)return makeTrack({...theme,route:[485,1,440,-1,480,1,510,-2,735]},0,8350,true);
+  if([1,2,3,5,6,7].includes(index))return makeTrack(theme,index,index===2?7350:undefined,true);
+  return tracks[index];
+});
 const memoryCareerOrder=[0,1,2,3,6,4,5,7];
 const careerOrder=[0,1,2,3,6,4,errorWorld,5,7];
 const selectableMaps=careerOrder.filter(index=>index!==errorWorld && index!==7);
@@ -929,7 +952,7 @@ storyLanguageButton.onclick=()=>{
   el("graphics-mode").textContent=raceText(simpleGraphics ? "画质 · 简洁模式" : "画质 · 写实");
   el("device-mode").textContent=raceText(mobileMode ? "操作 · 移动端" : "操作 · 电脑端");
   if(mobileMode)gyroStatus.textContent=raceText(tiltNeutral===null?"可用触屏方向键，或启用陀螺仪":"陀螺仪已启用");
-  for(const option of homeBackgroundSelect.options)option.textContent=raceText(tracks[Number(option.value)].name);
+  for(const option of homeBackgroundSelect.options)option.textContent=raceText(themes[Number(option.value)].name);
   el("garage-settings-status").hidden=true;
   document.dispatchEvent(new Event("race-language"));
   if(mapSelectionOpen)showMapSelection(mainlineSelection);
@@ -1933,7 +1956,7 @@ const homeBackgroundSelect=el("home-background-map");
 homeBackgroundSelect.replaceChildren(...homePreviewMaps.map(index=>{
   const option=document.createElement("option");
   option.value=String(index);
-  option.textContent=raceText(tracks[index].name);
+  option.textContent=raceText(themes[index].name);
   return option;
 }));
 homeBackgroundSelect.value=String(homeBackgroundMap);
@@ -2012,7 +2035,7 @@ function startRace(route,singleMode=false,ranked=false) {
     raceDrawToken++;
     for(const index of route) {
       const course=rankedCourse(index);
-      for(const image of coursePanoramas(course)) image.decode?.().catch(()=>{});
+      if(!compactDevice || index!==route[2])for(const image of coursePanoramas(course)) image.decode?.().catch(()=>{});
     }
     el("race-draw").hidden=true;
     start(route[0],{route,ranked,stage:0,times:[],clock:0,scrapes:0,turboUses:0,opponents:raceDrivers.map(driver=>({
@@ -2039,7 +2062,7 @@ function startRace(route,singleMode=false,ranked=false) {
     const stop=16+slot*7;
     function spin(tick) {
       if(ticket!==raceDrawToken) return;
-      reel.textContent=raceText(tracks[tick===stop ? picks[slot] : raceMapPool[(tick+slot*3)%raceMapPool.length]].name);
+      reel.textContent=raceText(themes[tick===stop ? picks[slot] : raceMapPool[(tick+slot*3)%raceMapPool.length]].name);
       if(tick===stop) {
         reel.classList.add("locked");
         locked++;
@@ -2332,7 +2355,7 @@ function finishRaceStage() {
   const total=race.times.reduce((sum,seconds)=>sum+seconds,0);
   race.finishTime=race.clock;
   const rank=racePositions().findIndex(driver=>driver.player)+1;
-  const splits=race.route.map((index,leg)=>raceText(tracks[index].name)+" "+time(race.times[leg]));
+  const splits=race.route.map((index,leg)=>raceText(themes[index].name)+" "+time(race.times[leg]));
   race.rank=rank;
   recordRaceResult(race,rank===1);
   state="raceResult";
@@ -5583,15 +5606,16 @@ const dreamClouds=typeof Image==="function" ? [0,1,2].map(index=>{
 
 
 // Use the original courses, including the launch ramp and the fortress interior.
-const memoryRoutes=[
-  [0,235,1070],
-  [1,memoryTracks[1].length-915,memoryTracks[1].length-110],
-  [2,815,1650],
-  [3,660,1500],
-  [6,memoryTracks[6].ascentStart+90,memoryTracks[6].ascentStart+1040],
-  [4,tracks[4].cloudClimb-700,tracks[4].cloudClimb+130],
-  [5,memoryTracks[5].halls[0].start-125,memoryTracks[5].halls[0].start+710]
-];
+const memoryRoutes={
+  length:7,
+  0:[0,235,1070],
+  get 1(){return [1,memoryTracks[1].length-915,memoryTracks[1].length-110]},
+  2:[2,815,1650],
+  3:[3,660,1500],
+  get 4(){return [6,memoryTracks[6].ascentStart+90,memoryTracks[6].ascentStart+1040]},
+  get 5(){return [4,tracks[4].cloudClimb-700,tracks[4].cloudClimb+130]},
+  get 6(){return [5,memoryTracks[5].halls[0].start-125,memoryTracks[5].halls[0].start+710]}
+};
 const memoryDuration=dreamFinishTime-memoryMusicTime;
 const memoryReturnDuration=2/vehicleSpeedFactor;
 const memoryClipDuration=(memoryDuration-memoryReturnDuration)/memoryRoutes.length;
@@ -5701,7 +5725,7 @@ function drawMemoryView() {
 
 // Cropped upper hemisphere of Poly Haven's CC0 Kloofendal 48d partly cloudy pure sky.
 const daylightSky=typeof Image==="function" ? new Image() : null;
-if(daylightSky) daylightSky.src="daylight-sky.webp";
+if(daylightSky) daylightSky.src=mobileAssets+"daylight-sky.webp";
 // Use the same horizontal camera ray as view() for each panoramic layer.
 // Phase is the texture coordinate looking north. Near and far scenery can
 // have different elevations but must turn through the same world angle.
@@ -5774,8 +5798,8 @@ function skyPlate(id) {
   if(!plate){
     plate=new Image();
     plate.decoding="async";
-    plate.src="sky-remaster-"+id+".webp?v=9f25512143";
-    if(atmospherePlates.size>=3)atmospherePlates.delete(atmospherePlates.keys().next().value);
+    plate.src=mobileAssets+"sky-remaster-"+id+".webp?v=9f25512143";
+    if(atmospherePlates.size>=(compactDevice?2:3))atmospherePlates.delete(atmospherePlates.keys().next().value);
     atmospherePlates.set(id,plate);
   }
   return plate;
@@ -5795,7 +5819,7 @@ function beginHorizon(){
     if(!horizonPlane)return ctx;
   }
   const plane=horizonPlane.canvas;
-  const scale=Math.min(dpr,Math.sqrt(2300000/(width*height)));
+  const scale=Math.min(dpr,Math.sqrt((compactDevice?780000:2300000)/(width*height)));
   const pad=Math.ceil(Math.max(width,height)*scale*Math.max(.065,Math.ceil(16*.57*Math.abs(camera.rollSin))/16));
   const w=Math.ceil(width*scale)+2*pad,h=Math.ceil(height*scale)+2*pad;
   if(plane.width!==w || plane.height!==h){
@@ -5892,7 +5916,7 @@ function paintCloudBank(heading,opacity,brush=ctx) {
   if(!cloudDeck){
     cloudDeck=new Image();
     cloudDeck.decoding="async";
-    cloudDeck.src="cloud-deck.webp?v=9f25512143";
+    cloudDeck.src=mobileAssets+"cloud-deck.webp?v=9f25512143";
   }
   if(!cloudDeck.naturalWidth)return false;
   const horizon=height*.55-focal*camera.pitchSin/Math.max(.45,camera.pitchCos);
@@ -10648,7 +10672,7 @@ function coursePanoramas(course) {
     return cached;
   }
   // Keep the active race and its two possible incoming tracks warm.
-  if(panoramas.size>=3) {
+  if(panoramas.size>=(compactDevice?2:3)) {
     const oldest=panoramas.keys().next().value;
     for(const layer of panoramas.get(oldest)) {
       if(layer instanceof HTMLCanvasElement) layer.width=0;
@@ -10664,7 +10688,7 @@ function coursePanoramas(course) {
       if(!vistaQueue.length) requestAnimationFrame(prepareNextVista);
       vistaQueue.push({index,pair,slot});
     };
-    image.src=layer===-1 ? "star-crown.webp?v=1" : "vista-"+index+"-"+layer+".webp?v="+(index===4?"orbital-3":vistaStamp);
+    image.src=mobileAssets+(layer===-1 ? "star-crown.webp?v=1" : "vista-"+index+"-"+layer+".webp?v="+(index===4?"orbital-3":vistaStamp));
     return image;
   });
   panoramas.set(index,pair);
@@ -10744,7 +10768,7 @@ function drawPanorama(heading,opacity=1,course=track,position=camera,brush=ctx) 
     const scale=focal*relief*stretch/(units*pitch);
     const line=horizon+focal*altitude/(radius*pitch*pitch)+(low?scale*378:0);
     const top=line-scale*(high?672:544);
-    const size=scale*image.height;
+    const size=scale*image.height*(8192/image.width);
     if(top>height+margin || top+size < -margin) continue;
     const mid=(low?2431:4096)+units*heading;
     const alpha=opacity*(id===4?(low?.51:high?.56:layer?.81:.68):layer?(id===1?.94:.973):.91);
@@ -12320,7 +12344,7 @@ function openAchievementGallery() {
   };
   el("achievement-mainline-list").replaceChildren(...mainlineCards.filter(([index])=>
     ![7,errorWorld].includes(Number(index)) || earnedAchievements.has("mainline-"+index)).map(([index,title])=>
-    createCard(raceText(title),raceText("在主线剧情中抵达「")+raceText(tracks[index].name)+(chineseStory?"」。":"” in the campaign."),earnedAchievements.has("mainline-"+index))));
+    createCard(raceText(title),raceText("在主线剧情中抵达「")+raceText(themes[index].name)+(chineseStory?"」。":"” in the campaign."),earnedAchievements.has("mainline-"+index))));
   el("achievement-rank-list").replaceChildren(...rankAchievementNames.map((title,tier)=>{
     const points=tier*rankTierSize;
     const unlocked=earnedAchievements.has("rank-"+tier);
@@ -12748,6 +12772,7 @@ document.addEventListener("visibilitychange",()=>{if(document.hidden && state===
 
 let simpleGraphics=false;
 try { simpleGraphics=localStorage.getItem("apex-simple-graphics")==="true"; } catch {}
+if(lowPowerBoot || !depthRenderer)simpleGraphics=true;
 const graphicsButton=el("graphics-mode");
 
 function applyGraphicsMode() {
@@ -12763,10 +12788,10 @@ graphicsButton.onclick=()=>{
 };
 applyGraphicsMode();
 
-let mobileMode=window.matchMedia("(pointer: coarse)").matches;
+let mobileMode=!!window.raceDisplay?.small;
 try {
   const savedDevice=localStorage.getItem("apex-device-mode");
-  if(savedDevice==="mobile" || savedDevice==="desktop") mobileMode=savedDevice==="mobile";
+  if(savedDevice==="mobile" || savedDevice==="desktop")mobileMode=savedDevice==="mobile";
 } catch {}
 let mobileSteer=0;
 let tiltNeutral=null;
@@ -12849,32 +12874,64 @@ el("gyro-enable").onclick=async()=>{
 el("mobile-exit").onclick=()=>{
   if(mobileMode && state==="race") showMenu();
 };
+// Track fingers independently, even in webviews that drop pointer capture.
+const drivePointers=new Map();
+function releaseDrivePointer(event){
+  const press=drivePointers.get(event.pointerId);
+  if(!press)return;
+  drivePointers.delete(event.pointerId);
+  for(const other of drivePointers.values())if(other.code===press.code)return;
+  press.button.classList.remove("pressed");
+  handleDriveKeyUp(press);
+}
+function releaseTouchControls(){
+  for(const pointerId of drivePointers.keys())releaseDrivePointer({pointerId});
+  mobileSteer=0;
+}
 for(const button of mobileControls.querySelectorAll?.("[data-drive-key]") ?? []) {
   const code=button.dataset.driveKey;
-  const held=["KeyA","KeyD","KeyS"].includes(code);
-  if(code==="Space" && button.id==="mobile-turbo") {
-    button.onclick=()=>activateTurbo();
-    continue;
-  }
-  if(code==="KeyW") {
-    button.onpointerdown=event=>{
-      event.preventDefault();
-      button.setPointerCapture(event.pointerId);
-      sendMobileKey(code);
-    };
-    button.onpointerup=button.onpointercancel=button.onlostpointercapture=()=>handleDriveKeyUp({code});
-    continue;
-  }
-  if(!held) {
-    button.onclick=()=>sendMobileKey(code,button.dataset.shift==="true");
+  if(!["KeyA","KeyD","KeyS","KeyW"].includes(code)){
+    button.onclick=()=>button.id==="mobile-turbo"?activateTurbo():sendMobileKey(code,button.dataset.shift==="true");
     continue;
   }
   button.onpointerdown=event=>{
+    if(!mobileMode || state!=="race")return;
     event.preventDefault();
-    button.setPointerCapture(event.pointerId);
+    releaseDrivePointer(event);
+    drivePointers.set(event.pointerId,{code,button});
+    try{button.setPointerCapture?.(event.pointerId)}catch{}
+    button.classList.add("pressed");
     sendMobileKey(code);
   };
-  button.onpointerup=button.onpointercancel=button.onlostpointercapture=()=>handleDriveKeyUp({code});
+  button.onlostpointercapture=releaseDrivePointer;
+}
+for(const type of ["pointerup","pointercancel"])window.addEventListener(type,releaseDrivePointer,true);
+window.addEventListener("blur",releaseTouchControls);
+window.addEventListener("pagehide",releaseTouchControls);
+document.addEventListener("visibilitychange",()=>{if(document.hidden)releaseTouchControls()});
+function rotateDisplay(){
+  releaseTouchControls();
+  tiltNeutral=null;
+  sceneResized();
+}
+window.addEventListener("orientationchange",rotateDisplay);
+window.screen?.orientation?.addEventListener?.("change",rotateDisplay);
+
+// A restored context has empty render targets. Resume on the next complete
+// scene, keeping the car and the saved progress in the existing JS session.
+function trackGraphicsContext(surface){
+  surface.addEventListener("webglcontextlost",event=>{
+    event.preventDefault();
+    window.raceDisplay?.context(false);
+    releaseTouchControls();
+    if(state==="race" && !run?.duel)pause();
+  });
+  surface.addEventListener("webglcontextrestored",()=>{
+    window.raceDisplay?.context(true);
+    last=previousRefresh=nextPreview=0;
+    depthRenderer?.setSimpleGraphics(simpleGraphics);
+    sceneResized();
+  });
 }
 
 function setInputFlag(button,property,value){
@@ -13114,7 +13171,7 @@ function updateResolution(frameTime) {
 let gameRaf=0, previousRefresh=0, nextPreview=0, suspendedView=false;
 let sceneWidth=0, sceneHeight=0, sceneSizeDirty=true;
 function requestGameFrame(){
-  if(!gameRaf && !document.hidden)gameRaf=requestAnimationFrame(dispatchGameFrame);
+  if(!gameRaf && !document.hidden && !window.raceDisplay?.blocked)gameRaf=requestAnimationFrame(dispatchGameFrame);
 }
 function coveredView(){
   return state==="pause" || state==="menu" && (
@@ -13124,7 +13181,7 @@ function coveredView(){
 }
 function dispatchGameFrame(now){
   gameRaf=0;
-  if(document.hidden)return;
+  if(document.hidden || window.raceDisplay?.blocked)return;
   const refresh=previousRefresh ? now-previousRefresh : 0;
   previousRefresh=now;
   if(coveredView()){
@@ -13168,7 +13225,13 @@ function dispatchGameFrame(now){
       return;
     }
   }
-  frame(now);
+  try{
+    frame(now);
+    window.raceDisplay?.ready();
+  }catch(error){
+    window.raceDisplay?.fail(true);
+    throw error;
+  }
 }
 function wakeGameView(){
   if(suspendedView || !gameRaf)requestGameFrame();
@@ -13179,6 +13242,7 @@ function sceneResized(){
 }
 if(typeof ResizeObserver==="function")new ResizeObserver(sceneResized).observe(canvas);
 window.addEventListener("resize",sceneResized);
+if(compactDevice)window.visualViewport?.addEventListener("resize",sceneResized);
 document.addEventListener("visibilitychange",()=>{
   if(gameRaf)cancelAnimationFrame(gameRaf);
   gameRaf=previousRefresh=nextPreview=last=0;
@@ -13214,7 +13278,8 @@ function frame(now) {
   const dt=clamp(frameTime/1000,0,maxFrameTime);
   updateResolution(frameTime);
   last = now;
-  if(sceneSizeDirty){
+  // Webviews may notify resize before CSS layout catches up with a rotation.
+  if(sceneSizeDirty || (compactDevice && (sceneWidth!==innerWidth || sceneHeight!==innerHeight))){
     sceneWidth=Math.max(1,canvas.clientWidth);
     sceneHeight=Math.max(1,canvas.clientHeight);
     sceneSizeDirty=false;
@@ -13225,9 +13290,13 @@ function frame(now) {
   const maxPixels=state==="menu" || state==="intermission" ? 2_400_000 :
     track?.index===4 && !track.chapterTwo ? 4_200_000 : 5_760_000;
   const standardRatio=Math.min(window.devicePixelRatio || 1,3,Math.sqrt(maxPixels/(width*height)));
-  const ratio=simpleGraphics ? Math.min(originalRatio*.60,Math.sqrt(540_000/(width*height))) :
+  const desktopRatio=simpleGraphics ? Math.min(originalRatio*.60,Math.sqrt(540_000/(width*height))) :
     standardRatio*resolutionScales[resolutionLevel];
-  const pixelWidth = Math.round(width*ratio), pixelHeight = Math.round(height*ratio);
+  // Bound GPU targets by physical pixels, independently of the input mode.
+  const mobileBudget=simpleGraphics ? 440000 : state==="menu" ? 680000 : 1050000;
+  const ratio=compactDevice ? Math.min(desktopRatio,Math.sqrt(mobileBudget/(width*height))*
+    (simpleGraphics?1:resolutionScales[resolutionLevel]),simpleGraphics?1.28:1.85) : desktopRatio;
+  const pixelWidth=Math.max(1,Math.round(width*ratio)),pixelHeight=Math.max(1,Math.round(height*ratio));
   if(canvas.width!==pixelWidth || canvas.height!==pixelHeight) {
     canvas.width=pixelWidth;
     canvas.height=pixelHeight;
@@ -13510,5 +13579,4 @@ function bootRace() {
   showMenu();
   requestGameFrame();
 }
-if(document.readyState==="loading") document.addEventListener("DOMContentLoaded",bootRace,{once:true});
-else bootRace();
+if(!window.raceDisplay)bootRace();
